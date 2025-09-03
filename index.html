@@ -1,0 +1,178 @@
+<!--
+This Canvas contains two backend starters: Node (Express) and Python (FastAPI).
+Pick ONE. Both expose:
+  POST /generate  (JSON)  -> text-to-image using gpt-image-1
+  POST /edit      (multipart) -> image/mask edit (image-to-image)
+Return: { image_b64: "..." } which you can drop into <img src="data:image/png;base64,${image_b64}">.
+
+IMPORTANT: set env var OPENAI_API_KEY. Do NOT expose it in client code.
+============================================================
+# 1) NODE (Express) — server.js
+============================================================
+*/}
+<script type="text/plain" data-filename="server.js">
+import express from 'express';
+import cors from 'cors';
+import multer from 'multer';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import path from 'path';
+import OpenAI from 'openai';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const upload = multer({ dest: path.join(__dirname, 'uploads') });
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: '2mb' }));
+
+const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+
+// POST /generate  { prompt, quality?="medium", size?="1024x1024" }
+app.post('/generate', async (req, res) => {
+  try {
+    const { prompt, quality = 'medium', size = '1024x1024' } = req.body || {};
+    if (!prompt) return res.status(400).json({ error: 'Missing prompt' });
+    const img = await client.images.generate({
+      model: 'gpt-image-1',
+      prompt,
+      size,
+      quality, // low | medium | high
+      response_format: 'b64_json',
+    });
+    const b64 = img.data[0].b64_json;
+    return res.json({ image_b64: b64 });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: err.message || 'Failed' });
+  }
+});
+
+// POST /edit  multipart form-data: image (required), mask (optional), prompt (text), size?, quality?
+app.post('/edit', upload.fields([{ name: 'image', maxCount: 1 }, { name: 'mask', maxCount: 1 }]), async (req, res) => {
+  try {
+    const prompt = req.body.prompt || '';
+    const size = req.body.size || '1024x1024';
+    const quality = req.body.quality || 'medium';
+    if (!req.files?.image?.[0]) return res.status(400).json({ error: 'Missing image file' });
+
+    // OpenAI SDK accepts Readable streams for image edits
+    const imageStream = fs.createReadStream(req.files.image[0].path);
+    const opts = {
+      model: 'gpt-image-1',
+      prompt,
+      image: imageStream,
+      size,
+      quality,
+      response_format: 'b64_json',
+    };
+    if (req.files?.mask?.[0]) {
+      opts.mask = fs.createReadStream(req.files.mask[0].path);
+    }
+    const out = await client.images.edits(opts);
+    const b64 = out.data[0].b64_json;
+
+    // Cleanup temp files
+    try { fs.unlinkSync(req.files.image[0].path); } catch {}
+    try { if (req.files?.mask?.[0]) fs.unlinkSync(req.files.mask[0].path); } catch {}
+
+    return res.json({ image_b64: b64 });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: err.message || 'Failed' });
+  }
+});
+
+const port = process.env.PORT || 8787;
+app.listen(port, () => console.log('Server on http://localhost:' + port));
+</script>
+
+<!--
+============================================================
+# 2) PYTHON (FastAPI) — main.py
+============================================================
+*/}
+<script type="text/plain" data-filename="main.py">
+import base64
+from fastapi import FastAPI, File, UploadFile, Form
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from openai import OpenAI
+
+app = FastAPI()
+app.add_middleware(CORSMiddleware, allow_origins=['*'], allow_credentials=True, allow_methods=['*'], allow_headers=['*'])
+client = OpenAI()
+
+class GenIn(BaseModel):
+    prompt: str
+    quality: str | None = 'medium'
+    size: str | None = '1024x1024'
+
+@app.post('/generate')
+async def generate(inp: GenIn):
+    r = client.images.generate(
+        model='gpt-image-1',
+        prompt=inp.prompt,
+        size=inp.size,
+        quality=inp.quality,
+        response_format='b64_json'
+    )
+    return { 'image_b64': r.data[0].b64_json }
+
+@app.post('/edit')
+async def edit(prompt: str = Form(''), size: str = Form('1024x1024'), quality: str = Form('medium'), image: UploadFile = File(...), mask: UploadFile | None = File(None)):
+    files = { 'image': (image.filename, await image.read()) }
+    if mask is not None:
+        files['mask'] = (mask.filename, await mask.read())
+    r = client.images.edits(
+        model='gpt-image-1',
+        prompt=prompt,
+        size=size,
+        quality=quality,
+        response_format='b64_json',
+        **files
+    )
+    return { 'image_b64': r.data[0].b64_json }
+</script>
+
+<!--
+============================================================
+# 3) cURL (quick tests)
+============================================================
+*/}
+<script type="text/plain" data-filename="curl.txt">
+# GENERATE
+curl -s -X POST http://localhost:8787/generate \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt":"clean studio mockup of a racing softshell jacket, diagonal stripes, black and cyan, stitched seams","quality":"medium","size":"1024x1024"}' | jq -r '.image_b64' > img.b64
+base64 -d img.b64 > out.png
+
+# EDIT with image+mask
+curl -s -X POST http://localhost:8787/edit \
+  -F prompt='replace chest logo with supplied emblem; keep lighting' \
+  -F image=@jacket.png \
+  -F mask=@mask.png \
+  -F size=1024x1024 -F quality=medium | jq -r '.image_b64' > img2.b64
+base64 -d img2.b64 > out2.png
+</script>
+
+<!--
+============================================================
+# 4) Quick start
+============================================================
+*/}
+<script type="text/plain" data-filename="README.md">
+## Node
+npm i openai express multer cors
+export OPENAI_API_KEY=sk-...
+node server.js
+
+## Python
+pip install openai fastapi uvicorn python-multipart
+export OPENAI_API_KEY=sk-...
+uvicorn main:app --reload --port 8787
+
+## Wire it to Elementor (front-end already built)
+In your existing HTML/JS, submit the brief/colors to `/generate` and replace the preview image with the returned base64. For edits, export the composite PNG from the demo and POST it with an optional mask to `/edit`.
+</script>
